@@ -1,0 +1,21 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.venv/
+# Node
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+# Local env and data
+.env
+backend/.env
+backend/data/
+# Editor
+.vscode/
+.idea/
+.DS_Store
+# AWS temp files
+.aws-sam/
+.tmp_nova/

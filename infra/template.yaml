@@ -1,0 +1,273 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: BrandPilot serverless deployment with API + scheduled agent fleet run.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+  SchedulerExpression:
+    Type: String
+    Default: cron(0 8 ? * MON *)
+  AgentMode:
+    Type: String
+    Default: hybrid
+    AllowedValues:
+      - mock
+      - hybrid
+      - live
+  BedrockEnabled:
+    Type: String
+    Default: "true"
+    AllowedValues:
+      - "true"
+      - "false"
+  BedrockModelId:
+    Type: String
+    Default: us.amazon.nova-2-lite-v1:0
+  CorsOrigins:
+    Type: String
+    Default: http://localhost:5173
+  NovaActApiKey:
+    Type: String
+    Default: ""
+    NoEcho: true
+  ApiKey:
+    Type: String
+    Default: ""
+    NoEcho: true
+  FrontendBaseUrl:
+    Type: String
+    Default: http://localhost:5173
+  OauthStateSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+  GoogleClientId:
+    Type: String
+    Default: ""
+    NoEcho: true
+  GoogleClientSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+  MetaClientId:
+    Type: String
+    Default: ""
+    NoEcho: true
+  MetaClientSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+  LinkedinClientId:
+    Type: String
+    Default: ""
+    NoEcho: true
+  LinkedinClientSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+  XClientId:
+    Type: String
+    Default: ""
+    NoEcho: true
+  XClientSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+
+Globals:
+  Function:
+    Timeout: 180
+    MemorySize: 512
+    Environment:
+      Variables:
+        APP_ENV: !Ref EnvironmentName
+        STORAGE_BACKEND: s3
+        S3_BUCKET: !Ref BrandPilotResultsBucket
+        BEDROCK_ENABLED: !Ref BedrockEnabled
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        CORS_ORIGINS: !Ref CorsOrigins
+        API_KEY: !Ref ApiKey
+        SNS_ENABLED: "true"
+        SNS_TOPIC_ARN: !Ref BrandPilotDigestTopic
+        SNS_COOLDOWN_MINUTES: "0"
+        NOVA_ACT_HEADLESS: "1"
+        NOVA_ACT_CHROME_CHANNEL: chromium
+        NOVA_ACT_BROWSER_ARGS: "--no-sandbox --disable-setuid-sandbox --disable-dev-shm-usage --disable-gpu"
+        FRONTEND_BASE_URL: !Ref FrontendBaseUrl
+        OAUTH_STATE_SECRET: !Ref OauthStateSecret
+        GOOGLE_CLIENT_ID: !Ref GoogleClientId
+        GOOGLE_CLIENT_SECRET: !Ref GoogleClientSecret
+        META_CLIENT_ID: !Ref MetaClientId
+        META_CLIENT_SECRET: !Ref MetaClientSecret
+        LINKEDIN_CLIENT_ID: !Ref LinkedinClientId
+        LINKEDIN_CLIENT_SECRET: !Ref LinkedinClientSecret
+        X_CLIENT_ID: !Ref XClientId
+        X_CLIENT_SECRET: !Ref XClientSecret
+
+Resources:
+  BrandPilotResultsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+
+  BrandPilotDigestTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub brandpilot-digest-${EnvironmentName}
+
+  BrandPilotApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+        AllowMethods:
+          - GET
+          - POST
+          - PATCH
+          - OPTIONS
+        AllowOrigins:
+          - "*"
+
+  BrandPilotApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub brandpilot-api-image-${EnvironmentName}
+      PackageType: Image
+      EphemeralStorage:
+        Size: 4096
+      Architectures:
+        - x86_64
+      ImageConfig:
+        Command:
+          - app.lambda_api.handler
+      Environment:
+        Variables:
+          AGENT_MODE: !Ref AgentMode
+          NOVA_ACT_API_KEY: !Ref NovaActApiKey
+          NOVA_BROWSER_BACKEND: agentcore
+          AGENTCORE_BROWSER_REGION: !Ref AWS::Region
+          SCHEDULER_FUNCTION_NAME: !Ref BrandPilotSchedulerFunction
+      Events:
+        ApiProxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BrandPilotApi
+            Path: /{proxy+}
+            Method: ANY
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref BrandPilotResultsBucket
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt BrandPilotDigestTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+                - bedrock-agentcore:StartBrowserSession
+                - bedrock-agentcore:GetBrowserSession
+                - bedrock-agentcore:StopBrowserSession
+                - bedrock-agentcore:ListBrowserSessions
+                - bedrock-agentcore:UpdateBrowserStream
+                - bedrock-agentcore:ConnectBrowserAutomationStream
+                - bedrock-agentcore:ConnectBrowserLiveViewStream
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - sns:ListSubscriptionsByTopic
+                - sns:Subscribe
+                - sns:Unsubscribe
+              Resource:
+                - !Ref BrandPilotDigestTopic
+                - !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:*
+            - Effect: Allow
+              Action:
+                - lambda:InvokeFunction
+              Resource: !GetAtt BrandPilotSchedulerFunction.Arn
+    Metadata:
+      DockerContext: ../backend
+      Dockerfile: runner/Dockerfile
+      DockerTag: brandpilot-api-v1
+
+  BrandPilotSchedulerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub brandpilot-scheduler-image-${EnvironmentName}
+      PackageType: Image
+      Timeout: 600
+      MemorySize: 3008
+      EphemeralStorage:
+        Size: 4096
+      Architectures:
+        - x86_64
+      ImageConfig:
+        Command:
+          - app.lambda_handler.handler
+      Environment:
+        Variables:
+          AGENT_MODE: !Ref AgentMode
+          NOVA_ACT_API_KEY: !Ref NovaActApiKey
+          NOVA_BROWSER_BACKEND: agentcore
+          AGENTCORE_BROWSER_REGION: !Ref AWS::Region
+      Events:
+        WeeklyRun:
+          Type: Schedule
+          Properties:
+            Name: !Sub brandpilot-weekly-run-${EnvironmentName}
+            Schedule: !Ref SchedulerExpression
+            Enabled: true
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref BrandPilotResultsBucket
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt BrandPilotDigestTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+                - bedrock-agentcore:StartBrowserSession
+                - bedrock-agentcore:GetBrowserSession
+                - bedrock-agentcore:StopBrowserSession
+                - bedrock-agentcore:ListBrowserSessions
+                - bedrock-agentcore:UpdateBrowserStream
+                - bedrock-agentcore:ConnectBrowserAutomationStream
+                - bedrock-agentcore:ConnectBrowserLiveViewStream
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - sns:ListSubscriptionsByTopic
+                - sns:Subscribe
+                - sns:Unsubscribe
+              Resource:
+                - !Ref BrandPilotDigestTopic
+                - !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:*
+    Metadata:
+      DockerContext: ../backend
+      Dockerfile: runner/Dockerfile
+      DockerTag: brandpilot-scheduler-v1
+
+Outputs:
+  ApiUrl:
+    Description: BrandPilot API endpoint
+    Value: !Sub https://${BrandPilotApi}.execute-api.${AWS::Region}.amazonaws.com
+  ResultsBucketName:
+    Description: S3 bucket for agent outputs and dashboard payloads
+    Value: !Ref BrandPilotResultsBucket
+  DigestTopicArn:
+    Description: SNS topic for digest notifications
+    Value: !Ref BrandPilotDigestTopic

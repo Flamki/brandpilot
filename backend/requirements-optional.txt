@@ -1,0 +1,3 @@
+# Optional runtime dependencies for live Nova Act browser automation.
+nova-act
+install_playwright==0.1.1
